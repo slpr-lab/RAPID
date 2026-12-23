@@ -4,9 +4,6 @@
 
 **Relaxed Acceptance for KL-Bounded Speculative Decoding with Target-Trajectory Distillation in Text-to-Speech**
 
-Seungbeom Kim · Junwon Moon · Hoseong Ahn · Yoonji Park · Kyuhong Shim<br>
-[SLPR Lab](https://sites.google.com/view/slpr)
-
 [![Hugging Face Models](https://img.shields.io/badge/Hugging%20Face-Models-FFD21E?style=flat-square&logo=huggingface&logoColor=black)](https://huggingface.co/slpr-lab/RAPID)
 [![arXiv Paper](https://img.shields.io/badge/arXiv-Paper-B31B1B?style=flat-square&logo=arxiv&logoColor=white)](https://arxiv.org/abs/2612.36890)
 [![SLPR Lab on GitHub](https://img.shields.io/badge/GitHub-SLPR%20Lab-24292F?style=flat-square&logo=github&logoColor=white)](https://github.com/slpr-lab)
