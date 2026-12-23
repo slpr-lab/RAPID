@@ -46,7 +46,6 @@ class ProjectionTests(unittest.TestCase):
             self.assertTrue((kl <= budget + 5e-5).all())
             torch.testing.assert_close(kl, result.kl, atol=2e-6, rtol=1e-5)
             accepted = torch.minimum(q, r)
-            # Enumerate proposal outcomes, not full autoregressive paths.
             output = accepted + (1 - accepted.sum(-1, keepdim=True)) * result.residual(
                 p, q
             )

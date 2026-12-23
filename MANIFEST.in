@@ -4,5 +4,4 @@ include .gitmodules
 recursive-include examples *.py
 recursive-include scripts *.py
 recursive-include tests *.py
-recursive-include licenses *.txt
 global-exclude *.pyc

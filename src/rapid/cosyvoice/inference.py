@@ -14,6 +14,7 @@ from .runtime import (
     SPEECH_TOKENS,
     sampling_config,
     sampling_params,
+    speech_engine,
 )
 
 
@@ -104,12 +105,9 @@ class SpeechRunner:
 
         register()
         from cosyvoice.cli.cosyvoice import CosyVoice3
-        from vllm import EngineArgs, LLMEngine
 
         self.args = args
         self.cosy = CosyVoice3(str(args.model_dir.resolve()))
-        # Only these two embedding tables are needed after prompt construction.
-        # The decoder itself is loaded by vLLM, not retained twice on the GPU.
         lm = self.cosy.model.llm
         self.text_embedding = lm.llm.model.model.embed_tokens
         self.speech_embedding = lm.speech_embedding
@@ -117,35 +115,7 @@ class SpeechRunner:
         del self.cosy.model.llm
         del lm
         torch.cuda.empty_cache()
-        spec = (
-            None
-            if not args.draft
-            else {
-                "model": str(args.draft.resolve()),
-                "method": "draft_model",
-                "num_speculative_tokens": args.gamma,
-            }
-        )
-        self.engine = LLMEngine.from_engine_args(
-            EngineArgs(
-                model=str(args.target.resolve()),
-                skip_tokenizer_init=True,
-                enable_prompt_embeds=True,
-                dtype="bfloat16",
-                speculative_config=spec,
-                max_num_seqs=1,
-                max_model_len=args.max_model_len,
-                max_num_batched_tokens=args.max_model_len,
-                gpu_memory_utilization=args.gpu_memory_utilization,
-                enable_prefix_caching=False,
-                enable_chunked_prefill=False,
-                async_scheduling=False,
-                disable_log_stats=True,
-                compilation_config={"cudagraph_capture_sizes": [1, 2, 4, 8]},
-            )
-        )
-        if not self.engine.vllm_config.use_v2_model_runner:
-            raise RuntimeError("CosyVoice3 must run with MRV2")
+        self.engine = speech_engine(args, draft=args.draft, gamma=args.gamma)
 
     def _prompt(self, item):
         import torch
@@ -193,8 +163,6 @@ class SpeechRunner:
                 )
             torch.cuda.synchronize()
             frontend_s = time.perf_counter() - start
-            # LLM time includes sampling setup, prompt transfer/submission and
-            # the generation loop; frontend and flow/HiFT are timed separately.
             generation_start = time.perf_counter()
             params = sampling_params(
                 seed=seed,
@@ -237,10 +205,6 @@ class SpeechRunner:
             wav, _ = self.cosy.model.hift.inference(speech_feat=mel, finalize=True)
             wav = wav.float().cpu()
             synth_s = time.perf_counter() - synth_start
-        # RTF divides by this utterance's generated audio duration. E2E sums
-        # frontend, LLM and flow/HiFT time (including waveform transfer to CPU).
-        # Model loading and file writes are outside these intervals; run()
-        # discards warmup results before aggregation.
         duration = wav.shape[-1] / self.cosy.sample_rate
         steps = len(counts)
         row = dict(
@@ -297,7 +261,6 @@ def run(args, items, warmup=1, start_index=0):
         error = dict(type=type(exc).__name__, message=str(exc))
         raise
     finally:
-        # One write at completion or a caught failure, never per utterance.
         try:
             aggregate = write_metrics(
                 output, args, rows, len(items), warmup, start_index, error
@@ -319,8 +282,7 @@ def write_metrics(output, args, rows, requested, warmup, start_index, error):
         total_speech_tokens=sum(row["speech_tokens"] for row in rows),
         total_vllm_generate_s=sum(row["vllm_generate_s"] for row in rows),
         total_e2e_s=sum(
-            row["frontend_s"] + row["vllm_generate_s"] + row["synth_s"]
-            for row in rows
+            row["frontend_s"] + row["vllm_generate_s"] + row["synth_s"] for row in rows
         ),
         total_audio_duration_s=sum(row["audio_duration_s"] for row in rows),
     )

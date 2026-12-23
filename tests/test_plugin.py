@@ -18,29 +18,21 @@ class PluginTests(unittest.TestCase):
         with patch.dict(os.environ, RAPID_DELTA="0.4"):
             self.assertEqual(read_budget(), 0.4)
 
-    def test_registration_is_idempotent_and_installs_both_sampler_aliases(self):
+    def test_registration_is_idempotent_and_preserves_native_sampler(self):
         script = """
-import os
 from rapid.plugin import register
 from vllm.v1.worker.gpu.spec_decode import rejection_sampler as sampler
 from vllm.v1.worker.gpu.spec_decode import rejection_sampler_utils as utils
 register()
-first = sampler.RejectionSampler
+first = sampler.rejection_sample
 register()
 from rapid.integrations.verifier import rejection_sample
-assert first is sampler.RejectionSampler
+assert first is sampler.rejection_sample
 assert sampler.rejection_sample is rejection_sample
-assert utils.rejection_sample is rejection_sample
-assert os.environ['VLLM_USE_V2_MODEL_RUNNER'] == '1'
+from rapid.integrations.verifier import native_rejection_sample
+assert utils.rejection_sample is native_rejection_sample
 """
         subprocess.run([sys.executable, "-c", script], check=True, timeout=120)
-
-    def test_v1_is_rejected(self):
-        from rapid.plugin import register
-
-        with patch.dict(os.environ, VLLM_USE_V2_MODEL_RUNNER="0"):
-            with self.assertRaisesRegex(RuntimeError, "MRV2"):
-                register()
 
     def test_budget_change_requires_new_process(self):
         script = """
@@ -53,7 +45,7 @@ from vllm.config import VllmConfig
 old_budget = float(os.environ['RAPID_DELTA'])
 assert verifier.BUDGET == old_budget
 os.environ['RAPID_DELTA'] = '0.8'
-for call in (register, lambda: VllmConfig._get_v2_model_runner_unsupported_features(SimpleNamespace())):
+for call in (register, lambda: VllmConfig._validate_model_runner(SimpleNamespace())):
     try:
         call()
     except RuntimeError as exc:
@@ -68,8 +60,7 @@ register()
             with self.subTest(budget=budget):
                 subprocess.run(
                     [sys.executable, "-c", script],
-                    env=os.environ
-                    | {"RAPID_DELTA": budget, "VLLM_USE_V2_MODEL_RUNNER": "1"},
+                    env=os.environ | {"RAPID_DELTA": budget},
                     check=True,
                     timeout=120,
                 )

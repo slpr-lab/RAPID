@@ -85,7 +85,6 @@ class SpeechPolicyTests(unittest.TestCase):
         torch.testing.assert_close(actual.sum(-1), torch.ones(5))
 
     def test_histories_exclude_prompt_and_future_proposals(self):
-        # Three prompt IDs, two committed speech IDs, then a three-token draft.
         state = SimpleNamespace(
             total_len=SimpleNamespace(gpu=torch.tensor([5])),
             prompt_len=SimpleNamespace(gpu=torch.tensor([3])),
@@ -93,14 +92,10 @@ class SpeechPolicyTests(unittest.TestCase):
                 gpu=torch.tensor([[50, 51, 52, 7, 8] + [0] * 16])
             ),
         )
-        base = committed_history(state, torch.tensor([0]))
+        base = committed_history(state)
         self.assertEqual(base.tolist(), [[-1] * 8 + [7, 8]])
-        target = target_history(
-            state,
-            torch.zeros(4, dtype=torch.long),
-            torch.arange(4),
-            torch.tensor([8, 9, 10, 11]),
-        )
+        target = target_history(state, torch.tensor([8, 9, 10, 11]))
+        torch.testing.assert_close(target_history(state, torch.tensor([8])), base)
         proposals = torch.tensor([[9, 10, 11]])
         for step in range(4):
             expected = ([-1] * 10 + [7, 8] + [9, 10, 11][:step])[-10:]
@@ -108,6 +103,22 @@ class SpeechPolicyTests(unittest.TestCase):
             self.assertEqual(
                 draft_history(base, proposals, torch.tensor(step))[0].tolist(), expected
             )
+
+    @unittest.skipUnless(torch.cuda.is_available(), "CUDA required")
+    def test_target_ras_replay_refreshes_request_inputs(self):
+        from rapid.cosyvoice.model import SpeechSampler
+
+        sampler = SpeechSampler(SimpleNamespace(), eager=False)
+        for rows, top_k, top_p in [(4, 25, 0.8), (1, 20, 0.75), (4, 8, 0.5)]:
+            logits = torch.randn(rows, 64, device="cuda")
+            history = torch.arange(10 + rows - 1, device="cuda").unfold(0, 10, 1)
+            args = (
+                logits,
+                torch.tensor([top_k], dtype=torch.int32, device="cuda"),
+                torch.tensor([top_p], device="cuda"),
+                history,
+            )
+            torch.testing.assert_close(sampler._ras(*args), ras_logits(*args))
 
     @unittest.skipUnless(torch.cuda.is_available(), "CUDA required")
     def test_ras_graph_replay_observes_new_history(self):
@@ -327,45 +338,36 @@ class InferenceResultsTests(unittest.TestCase):
 
 
 class PromptTests(unittest.TestCase):
-    def test_forward_consumes_embeddings_then_own_speech_embedding(self):
-        from rapid.cosyvoice.model import RapidCosyVoice3ForCausalLM
+    @unittest.skipUnless(torch.cuda.is_available(), "CUDA required")
+    def test_native_prompt_overlay_keeps_draft_correction_and_clears_tail(self):
+        import numpy as np
+        from vllm.v1.worker.gpu.model_states.prompt_embeds import PromptEmbedsState
 
-        class Decoder(torch.nn.Module):
-            def __init__(self):
-                super().__init__()
-                self.embedding = torch.nn.Embedding(10, 4)
-
-            def embed_input_ids(self, ids):
-                return self.embedding(ids)
-
-            def forward(self, ids, positions, intermediate, embeddings):
-                self.seen = embeddings.detach().clone()
-                return embeddings
-
-        for _ in range(2):
-            model = RapidCosyVoice3ForCausalLM.__new__(RapidCosyVoice3ForCausalLM)
-            torch.nn.Module.__init__(model)
-            model.config = SimpleNamespace(hidden_size=4)
-            model.model = Decoder()
-            model.register_buffer("rapid_prompt", torch.zeros(8, 4))
-            model.register_buffer(
-                "rapid_prompt_length", torch.zeros((), dtype=torch.long)
+        state = PromptEmbedsState(1, 4, torch.bfloat16, torch.device("cuda"))
+        ids = torch.arange(4, device="cuda")
+        speech = torch.nn.Embedding(5, 4, dtype=torch.bfloat16, device="cuda")
+        for length in (3, 2):
+            prompt = torch.randn(length, 4, dtype=torch.bfloat16)
+            state.add_request(
+                0,
+                SimpleNamespace(
+                    req_id="test", prompt_embeds=prompt, prompt_is_token_ids=None
+                ),
             )
-            prompt = torch.arange(12).reshape(3, 4).float()
-            model.set_rapid_prompt(prompt)
-            ids, positions = torch.tensor([0, 0, 0, 5]), torch.arange(4)
-            model(ids, positions)
-            torch.testing.assert_close(model.model.seen[:3], prompt)
-            torch.testing.assert_close(
-                model.model.seen[3], model.model.embedding.weight[5]
+            state.apply_staged_writes()
+            batch = SimpleNamespace(
+                num_reqs=1,
+                num_scheduled_tokens=np.array([length]),
+                idx_mapping=torch.tensor([0], device="cuda", dtype=torch.int32),
+                query_start_loc=torch.tensor(
+                    [0, length], device="cuda", dtype=torch.int32
+                ),
             )
-            # Shorter next requests must not reuse the preceding prompt's tail.
-            model.set_rapid_prompt(-prompt[:2])
-            model(ids, positions)
-            torch.testing.assert_close(model.model.seen[:2], -prompt[:2])
-            torch.testing.assert_close(
-                model.model.seen[2], model.model.embedding.weight[0]
-            )
+            embedded = speech(ids)
+            state.apply(batch, ids[:1], embedded)
+            torch.testing.assert_close(embedded[:length].cpu(), prompt)
+            torch.testing.assert_close(embedded[length:], speech(ids[length:]))
+            state.remove_request("test")
 
 
 if __name__ == "__main__":

@@ -28,6 +28,9 @@ def main():
     os.environ["RAPID_DELTA"] = str(args.delta)
     os.environ.setdefault("VLLM_WORKER_MULTIPROC_METHOD", "spawn")
 
+    from rapid.plugin import register
+
+    register()
     from vllm import LLM, SamplingParams
 
     token_input = args.prompt_token_ids is not None
@@ -43,12 +46,11 @@ def main():
         speculative_config={
             "model": args.draft,
             "method": "draft_model",
+            "draft_sample_method": "probabilistic",
             "num_speculative_tokens": args.gamma,
         },
     )
     try:
-        if not engine.llm_engine.vllm_config.use_v2_model_runner:
-            raise RuntimeError("RAPID plugin was not loaded with MRV2")
         prompt = (
             {"prompt_token_ids": args.prompt_token_ids} if token_input else args.prompt
         )

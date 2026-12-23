@@ -13,9 +13,14 @@ import torch
 import torch.nn.functional as F
 
 from .inference import validate_export
-from .runtime import SPEECH_TOKENS, STOP_IDS, sampling_config, sampling_params
+from .runtime import (
+    SPEECH_TOKENS,
+    STOP_IDS,
+    sampling_config,
+    sampling_params,
+    speech_engine,
+)
 
-# Keep the training tokenizer's special-token order, including endofsystem.
 SPECIAL_TOKENS = [
     "<|im_start|>",
     "<|im_end|>",
@@ -131,7 +136,6 @@ def write_sidecar(path, rows, recipe):
     table = pa.Table.from_pylist(rows, schema=SCHEMA).replace_schema_metadata(
         {METADATA_KEY: json.dumps(recipe, sort_keys=True).encode()}
     )
-    # A killed process must not leave a partial parquet that resume would skip.
     with tempfile.NamedTemporaryFile(dir=path.parent, suffix=".tmp", delete=False) as f:
         temporary = Path(f.name)
     try:
@@ -154,8 +158,6 @@ def prompt_embeddings(tokenizer, row, text_weight, sos, task):
 
 class TargetGenerator:
     def __init__(self, args, tokenizer):
-        from vllm import EngineArgs, LLMEngine
-
         if not torch.cuda.is_available():
             raise RuntimeError("Target trajectory generation requires CUDA")
         self.tokenizer, self.args = tokenizer, args
@@ -165,28 +167,11 @@ class TargetGenerator:
         self.text_weight = state["llm.model.model.embed_tokens.weight"].cuda()
         self.sos = state["speech_embedding.weight"][STOP_IDS[0]].cuda()
         self.task = state["speech_embedding.weight"][STOP_IDS[2]].cuda()
-        self.engine = LLMEngine.from_engine_args(
-            EngineArgs(
-                model=str(args.target.resolve()),
-                skip_tokenizer_init=True,
-                enable_prompt_embeds=True,
-                dtype="bfloat16",
-                speculative_config=None,
-                max_num_seqs=1,
-                max_model_len=args.max_model_len,
-                max_num_batched_tokens=args.max_model_len,
-                gpu_memory_utilization=args.gpu_memory_utilization,
-                enable_prefix_caching=False,
-                enable_chunked_prefill=False,
-                async_scheduling=False,
-                disable_log_stats=True,
-                compilation_config={"cudagraph_capture_sizes": [1, 2, 4, 8]},
-            )
-        )
+        self.engine = speech_engine(args)
         config = self.engine.vllm_config
-        if not config.use_v2_model_runner or config.speculative_config is not None:
+        if config.speculative_config is not None:
             self.close()
-            raise RuntimeError("Trajectories must use the target alone on MRV2")
+            raise RuntimeError("Trajectories must use the target alone")
 
     @torch.inference_mode()
     def generate(self, row, seed):

@@ -113,9 +113,6 @@ def exact_final_kl_projection(
 
     def lower_for_upper(upper: float) -> float:
         upper_index = bisect.bisect_right(ratio_values, upper)
-        # The upper set can contain tiny P masses multiplied by a huge upper
-        # ratio. A reverse cumulative sum avoids losing that tail to the
-        # cancellation in total_P - prefix_P.
         upper_p_mass = suffix_p[upper_index]
         upper_mass = upper * upper_p_mass if upper_p_mass > 0.0 else 0.0
         lo = 0.0

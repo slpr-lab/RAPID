@@ -7,6 +7,16 @@ import torch
 from _probability import project_reference
 
 
+def cache_for(values):
+    from vllm.v1.worker.gpu.spec_decode.draft_logits import DraftLogitsCache
+
+    cache = DraftLogitsCache(
+        *values.shape, dtype=values.dtype, fill=0, device=values.device
+    )
+    cache.values = values
+    return cache
+
+
 def verifier_inputs(states=24, vocab=8, gamma=3, p=None, q=None):
     device = "cuda"
     generator = torch.Generator(device=device).manual_seed(71)
@@ -31,7 +41,7 @@ def verifier_inputs(states=24, vocab=8, gamma=3, p=None, q=None):
     local = torch.arange(gamma + 1, device=device, dtype=torch.int32).repeat(states)
     return dict(
         target_logits=p.log().reshape(-1, vocab),
-        draft_logits=q.log(),
+        draft_logits_cache=cache_for(q.log()),
         draft_sampled=tokens.flatten(),
         cu_num_logits=torch.arange(states + 1, device=device, dtype=torch.int32)
         * (gamma + 1),
@@ -113,7 +123,7 @@ class VerifierTests(unittest.TestCase):
 
         inputs = verifier_inputs()
         with self.assertRaisesRegex(ValueError, "probabilistic"):
-            verifier.rejection_sample(**(inputs | {"draft_logits": None}))
+            verifier.rejection_sample(**(inputs | {"draft_logits_cache": None}))
         with self.assertRaisesRegex(ValueError, "synthetic"):
             verifier.rejection_sample(
                 **(
@@ -127,7 +137,9 @@ class VerifierTests(unittest.TestCase):
                     inputs
                     | {
                         "target_logits": inputs["target_logits"].cpu(),
-                        "draft_logits": inputs["draft_logits"].cpu(),
+                        "draft_logits_cache": cache_for(
+                            inputs["draft_logits_cache"].values.cpu()
+                        ),
                     }
                 )
             )
@@ -138,8 +150,22 @@ class VerifierTests(unittest.TestCase):
         inputs = verifier_inputs()
         cases = (
             ({"target_logits": inputs["target_logits"][None]}, "expects target"),
-            ({"draft_logits": inputs["draft_logits"][:, :-1]}, "step count"),
-            ({"draft_logits": inputs["draft_logits"][..., :-1]}, "vocabulary"),
+            (
+                {
+                    "draft_logits_cache": cache_for(
+                        inputs["draft_logits_cache"].values[:, :-1]
+                    )
+                },
+                "step count",
+            ),
+            (
+                {
+                    "draft_logits_cache": cache_for(
+                        inputs["draft_logits_cache"].values[..., :-1]
+                    )
+                },
+                "vocabulary",
+            ),
             ({"target_logits": torch.zeros(96, 8193, device="cuda")}, "1..8192"),
             (
                 {"target_logits": torch.zeros(96, 16, device="cuda")[:, ::2]},

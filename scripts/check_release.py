@@ -30,7 +30,6 @@ PATTERNS = {
 
 def source_files(root):
     for directory, subdirs, files in root.walk():
-        # Prune before descending, especially on network-mounted data/model trees.
         subdirs[:] = sorted(
             name
             for name in subdirs
@@ -72,7 +71,7 @@ def main():
         for name, pattern in PATTERNS.items():
             if pattern.search(text):
                 issues.append(f"{relative}: {name}")
-    for name in ("README.md", "pyproject.toml", "LICENSE", "licenses/Apache-2.0.txt"):
+    for name in ("README.md", "pyproject.toml", "LICENSE"):
         if not (ROOT / name).is_file():
             issues.append(f"missing required file: {name}")
     if issues:
